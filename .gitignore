@@ -1,4 +1,4 @@
 # VSCode 配置
 .vscode/
-
+task/
 gitpush.sh
