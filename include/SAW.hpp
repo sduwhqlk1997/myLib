@@ -278,6 +278,23 @@ namespace SAW2_5D
     };
     class deviceArray
     {
+    public:
+        struct SubStructureInfo // generalBandResonator使用的子结构信息
+        {
+            bool hasFreeCharge = false; // 子结构是否有自由电荷
+            typeBaseStructure type;     // 子结构的类型
+
+            double xDev = 0; // 子结构在x方向的宽度
+            double xEle = 0; // 子结构的电极在x方向的宽度
+            double zEle = 0; // 子结构的电极在z方向的宽度
+
+            double V0 = 0; // 子结构的电极电压
+
+            int NxDev = 0;  // 子结构在x方向的离散单元数
+            int NxEle = 0;  // 子结构的电极在x方向的离散单元数
+            int NzEle = 0;  // 子结构的电极在z方向的离散单元数
+        };
+
         /*数据*/
     private:
         struct geoDom // 子结构的几何区域
@@ -386,6 +403,17 @@ namespace SAW2_5D
             Idx quaOrder = 4,                                                      // Gauss积分阶数
             double U0 = 1e-14,
             bool ifNd = true, // 是否执行无量纲化
+            bool ifTreateTerminalCond = true);
+        void generalBandResonator(                                       // 由任意排列的带状子结构组成的器件，自动拼接左右和底部PML
+            std::vector<SubStructureInfo> subStructureInfo,              // 子结构信息，索引为子结构编号
+            std::vector<int> devIdxArray,                               // 从左到右的子结构编号序列，不含PML
+            typeMaterial materialSub, typeMaterial materialEle,          // 压电基底材料和电极材料
+            double yDev, double zDev,                                    // 器件在y方向和z方向的长度
+            double omega,                                                // 工作频率
+            double xDamp, double zDamp, Idx nx, Idx nz, double dx, double dz, // PML参数
+            int nzElemDev, int nxElemPML, int nzElemPML,                   // 器件z方向及PML的x、z方向离散单元数
+            myFEM::meshType mType = myFEM::hex, myFEM::elemType eType = myFEM::Q2,
+            Idx quaOrder = 4, double U0 = 1e-14, bool ifNd = true,
             bool ifTreateTerminalCond = true);
     };
 }

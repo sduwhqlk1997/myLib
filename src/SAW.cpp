@@ -2135,6 +2135,236 @@ namespace SAW2_5D
                                NxPML, NzPML, ifTreateTerminalCond);
         formGeoArray(Eigen::Vector3d(-dx, 0, -dz));
     }
+    void deviceArray::generalBandResonator(
+        std::vector<SubStructureInfo> subStructureInfo,
+        std::vector<int> devIdxArray, typeMaterial materialSub,
+        typeMaterial materialEle, double yDev, double zDev, double omega,
+        double xDamp, double zDamp, Idx nx, Idx nz, double dx, double dz,
+        int nzElemDev, int nxElemPML, int nzElemPML, myFEM::meshType mType,
+        myFEM::elemType eType, Idx quaOrder, double U0, bool ifNd,
+        bool ifTreateTerminalCond)
+    {
+        const Idx nTypes = static_cast<Idx>(subStructureInfo.size());
+        const Idx nDev = static_cast<Idx>(devIdxArray.size());
+        if (nTypes == 0 || nDev == 0 || yDev <= 0 || zDev <= 0 ||
+            nzElemDev <= 0 || nxElemPML <= 0 || nzElemPML <= 0 ||
+            dx <= 0 || dz <= 0)
+        {
+            std::cout << "deviceArray::generalBandResonator: invalid device size or mesh count!\n";
+            std::exit(EXIT_FAILURE);
+        }
+        std::vector<bool> used(nTypes, false);
+        for (const int idx : devIdxArray)
+        {
+            if (idx < 0 || idx >= nTypes)
+            {
+                std::cout << "deviceArray::generalBandResonator: invalid substructure index!\n";
+                std::exit(EXIT_FAILURE);
+            }
+            used[idx] = true;
+        }
+        for (Idx i = 0; i < nTypes; ++i)
+        {
+            if (!used[i])
+                continue;
+            auto &info = subStructureInfo[i];
+            if (info.xDev <= 0 || info.NxDev <= 0)
+            {
+                std::cout << "deviceArray::generalBandResonator: invalid substructure " << i << "!\n";
+                std::exit(EXIT_FAILURE);
+            }
+            const bool hasEle = info.type == IDT || info.type == refGratOpen;
+            if ((info.type != piez && !hasEle) ||
+                (hasEle && (info.xEle <= 0 || info.xEle > info.xDev ||
+                            info.zEle <= 0 || info.NxEle <= 0 ||
+                            info.NzEle <= 0 || info.NxEle >= info.NxDev)))
+            {
+                std::cout << "deviceArray::generalBandResonator: unsupported type or invalid electrode in substructure " << i << "!\n";
+                std::exit(EXIT_FAILURE);
+            }
+        }
+
+        // 用户子结构保持原编号，之后依次存放左、右PML，各子结构下部PML及左下、右下PML。
+        const Idx idxPMLL = nTypes, idxPMLR = nTypes + 1,
+                  idxPMLB = nTypes + 2, idxPMLLB = idxPMLB + nTypes,
+                  idxPMLRB = idxPMLLB + 1;
+        numSubStructures = idxPMLRB + 1;
+        subStructures.clear();
+        subStructures.resize(numSubStructures);
+        baseStructureArray.resize(2, nDev + 2);
+        baseStructureArray(0, 0) = idxPMLL;
+        baseStructureArray(1, 0) = idxPMLLB;
+        baseStructureArray(0, nDev + 1) = idxPMLR;
+        baseStructureArray(1, nDev + 1) = idxPMLRB;
+        for (Idx col = 0; col < nDev; ++col)
+        {
+            const Idx idx = devIdxArray[col];
+            const auto &info = subStructureInfo[idx];
+            Mat_d dom_p{{0, info.xDev}, {0, yDev}, {0, zDev}};
+            if (info.type == IDT || info.type == refGratOpen)
+            {
+                const double xOriEle = (info.xDev - info.xEle) / 2;
+                Mat_d dom_e{{xOriEle, xOriEle + info.xEle},
+                            {0, yDev}, {zDev, zDev + info.zEle}};
+                subStructures[idx] = baseStructure(info.type, dom_p, dom_e,
+                                                   materialSub, materialEle, omega);
+                if (info.type == IDT)
+                    subStructures[idx].setTerminalVoltage(info.V0);
+            }
+            else
+                subStructures[idx] = baseStructure(piez, dom_p, materialSub, omega);
+            baseStructureArray(0, col + 1) = idx;
+            baseStructureArray(1, col + 1) = idxPMLB + idx;
+        }
+        this->w = omega;
+        std::cout << "Device substructure sequence:\n"
+                  << baseStructureArray << "\n";
+
+        if (ifNd)
+        {
+            this->genDimScales(U0);
+            this->dimensionless();
+            dx /= dimScales.L0;
+            dz /= dimScales.L0;
+        }
+
+        auto alpha_x = [xDamp, nx, dx](const Mat_d &x) -> Vec_t<Complex>
+        {
+            Complex j(0.0, 1.0);
+            Vec_t<Complex> temp = x.col(0).array().abs().pow(nx) / dx * xDamp * j;
+            temp = 1.0 - temp.array();
+            return temp;
+        };
+        auto alpha_z = [zDamp, nz, dz](const Mat_d &x) -> Vec_t<Complex>
+        {
+            Complex j(0.0, 1.0);
+            Vec_t<Complex> temp = x.col(2).array().abs().pow(nz) / dz * zDamp * j;
+            temp = 1.0 - temp.array();
+            return temp;
+        };
+        auto Id = [](const Mat_d &x) -> Vec_t<Complex>
+        {
+            return Vec_t<Complex>::Constant(x.rows(), {1.0, 0.0});
+        };
+        const double yDevNd = subStructures[devIdxArray[0]].dom_p(1, 1);
+        const double zDevNd = subStructures[devIdxArray[0]].dom_p(2, 1);
+        Mat_d domL{{-dx, 0}, {0, yDevNd}, {0, zDevNd}},
+            domR{{0, dx}, {0, yDevNd}, {0, zDevNd}},
+            domLB{{-dx, 0}, {0, yDevNd}, {-dz, 0}},
+            domRB{{0, dx}, {0, yDevNd}, {-dz, 0}};
+        subStructures[idxPMLL] = baseStructure(piezPML, domL, materialSub, alpha_x, Id, Id, left, omega);
+        subStructures[idxPMLL].para_p = subStructures[devIdxArray[0]].para_p;
+        subStructures[idxPMLR] = baseStructure(piezPML, domR, materialSub, alpha_x, Id, Id, right, omega);
+        subStructures[idxPMLR].para_p = subStructures[devIdxArray[0]].para_p;
+        subStructures[idxPMLLB] = baseStructure(piezPML, domLB, materialSub, alpha_x, Id, alpha_z, leftBottom, omega);
+        subStructures[idxPMLLB].para_p = subStructures[devIdxArray[0]].para_p;
+        subStructures[idxPMLRB] = baseStructure(piezPML, domRB, materialSub, alpha_x, Id, alpha_z, rightBottom, omega);
+        subStructures[idxPMLRB].para_p = subStructures[devIdxArray[0]].para_p;
+        for (Idx col = 0; col < nDev; ++col)
+        {
+            const Idx idx = devIdxArray[col];
+            Mat_d domB = subStructures[idx].dom_p;
+            domB(2, 0) = -dz;
+            domB(2, 1) = 0;
+            subStructures[idxPMLB + idx] = baseStructure(piezPML, domB, materialSub,
+                                                        Id, Id, alpha_z, bottom, omega);
+            subStructures[idxPMLB + idx].para_p = subStructures[idx].para_p;
+        }
+
+        // genMeshStepOfIDT接收结点数，任务书中的离散参数均表示单元数。
+        const Idx NyDev = 2, NzDev = nzElemDev + 1;
+        Vec_d yGridDev = Vec_d::LinSpaced(NyDev, 0, yDevNd);
+        Vec_d zGridDev = Vec_d::LinSpaced(NzDev, 0, zDevNd);
+        std::vector<Vec_d> xGridDev(nTypes);
+        std::vector<meshStep> eleGrids(nTypes);
+        for (Idx i = 0; i < nTypes; ++i)
+        {
+            if (!used[i])
+                continue;
+            if (subStructures[i].type == piez)
+                xGridDev[i] = Vec_d::LinSpaced(subStructureInfo[i].NxDev + 1,
+                                              0, subStructures[i].dom_p(0, 1));
+            else
+            {
+                eleGrids[i] = genMeshStepOfIDT(subStructures[i].dom_p, subStructures[i].dom_e,
+                                              subStructureInfo[i].NxDev + 1, NyDev, NzDev,
+                                              subStructureInfo[i].NxEle + 1,
+                                              subStructureInfo[i].NzEle + 1);
+                xGridDev[i] = eleGrids[i].xGrid_p;
+            }
+        }
+
+#pragma omp parallel for schedule(dynamic)
+        for (Idx i = 0; i < numSubStructures; ++i)
+        {
+            if (subStructures[i].type == none)
+                continue;
+            refGaussInfo Gauss = genRefGauss(quaOrder, mType, eType);
+            if (i >= idxPMLB && i < idxPMLLB)
+            {
+                const Idx idx = i - idxPMLB;
+                if (!used[idx])
+                    continue;
+            }
+            if (subStructures[i].type == piezPML)
+            {
+                Vec_d xGrid, zGrid;
+                if (i == idxPMLL || i == idxPMLR)
+                {
+                    xGrid = Vec_d::LinSpaced(nxElemPML + 1, subStructures[i].dom_p(0, 0),
+                                             subStructures[i].dom_p(0, 1));
+                    zGrid = zGridDev;
+                }
+                else if (i == idxPMLLB || i == idxPMLRB)
+                {
+                    xGrid = Vec_d::LinSpaced(nxElemPML + 1, subStructures[i].dom_p(0, 0),
+                                             subStructures[i].dom_p(0, 1));
+                    zGrid = Vec_d::LinSpaced(nzElemPML + 1, subStructures[i].dom_p(2, 0),
+                                             subStructures[i].dom_p(2, 1));
+                }
+                else
+                {
+                    xGrid = xGridDev[i - idxPMLB];
+                    zGrid = Vec_d::LinSpaced(nzElemPML + 1, subStructures[i].dom_p(2, 0),
+                                             subStructures[i].dom_p(2, 1));
+                }
+                mesh meshPML = genFEMMesh3D(subStructures[i].dom_p, xGrid, yGridDev, zGrid, eType, false);
+                genAffineInfo(meshPML, false);
+                affineGauss2AllElems(Gauss, meshPML, false);
+                subStructures[i].initLinearSystem(Gauss, meshPML, false);
+                subStructures[i].myTreatPeriodBoundCond();
+                subStructures[i].myTreatPMLDirBoundCond();
+            }
+            else if (subStructures[i].type == IDT || subStructures[i].type == refGratOpen)
+            {
+                const auto &grids = eleGrids[i];
+                mesh meshSub = genFEMMesh3D(subStructures[i].dom_p, grids.xGrid_p, grids.yGrid,
+                                            grids.zGrid_p, eType, false);
+                mesh meshEle = genFEMMesh3D(subStructures[i].dom_e, grids.xGrid_e, grids.yGrid,
+                                            grids.zGrid_e, eType, false);
+                genAffineInfo(meshSub, false);
+                genAffineInfo(meshEle, false);
+                subStructures[i].initLinearSystem(Gauss, meshSub, meshEle, false);
+                subStructures[i].myTreatPeriodBoundCond();
+                if (subStructures[i].type == IDT)
+                {
+                    if (ifTreateTerminalCond)
+                        subStructures[i].myTreatTerminalBoundCond(false);
+                }
+                else
+                    subStructures[i].myTreatFloatPotentialCond();
+            }
+            else
+            {
+                mesh meshBar = genFEMMesh3D(subStructures[i].dom_p, xGridDev[i], yGridDev,
+                                            zGridDev, eType, false);
+                genAffineInfo(meshBar, false);
+                subStructures[i].initLinearSystem(Gauss, meshBar, false);
+                subStructures[i].myTreatPeriodBoundCond();
+            }
+        }
+        formGeoArray(Eigen::Vector3d(-dx, 0, -dz));
+    }
     Mat_i deviceArray::genbaResArray(Idx nIDT, Idx nRef, Idx nBar)
     {
         Idx nCol = 2 + nIDT + 2 * nRef + 2 * nBar;
